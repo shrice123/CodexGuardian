@@ -7,7 +7,7 @@ Windows 托盘工具。Codex 任务因发送内容过大而被特定网关拦截
 ## 开始使用
 
 1. 使用 Windows 10/11 x64、.NET Framework 4.8 和已登录的官方 Codex。先在本机使用一次 Codex。
-2. 从 [Releases](../../releases) 下载 Windows x64 压缩包，解压到固定文件夹。升级时先退出旧版。程序未做代码签名，请核对发布页的 SHA-256。
+2. 从 [Releases](https://github.com/shrice123/CodexGuardian/releases/latest) 下载 Windows x64 压缩包，解压到固定文件夹。升级时先退出旧版。程序未做代码签名，请核对发布页的 SHA-256。
 3. 双击 `CodexGuardian.exe`。右键任务栏的盾牌图标，确认显示“守护中”。
 4. 收到通知后，可在原项目中查找“Guardian 接续 · 任务名 (1)”，或从“接续记录”打开。末尾的数字表示第几次接续。
 
@@ -28,17 +28,28 @@ Windows 托盘工具。Codex 任务因发送内容过大而被特定网关拦截
 
 Guardian 读取当前账号的 Codex 日志和会话数据。进度记录默认在 Codex 全局指令中加入可移除的规则，已有文件会先备份。接续时选取的文字和必要图片会通过本机 Codex 发给模型。通知和本地记录可能显示任务标题。程序不会自动批准提权。卸载前关闭进度记录和开机自启，再退出程序。
 
-详见 [使用说明](使用说明.txt) 和 [高级设置与故障排查](高级设置与故障排查.txt)。
+详见 [使用说明](docs/使用说明.txt) 和 [高级设置与故障排查](docs/高级设置与故障排查.txt)。
+
+## 项目目录
+
+| 目录 | 内容 |
+| --- | --- |
+| [src](src/) | 主程序、启动检查与沙箱，按进度记录、任务接续和托盘界面分目录 |
+| [tests](tests/) | 离线测试和 CLI 接续测试 |
+| [scripts](scripts/) | 构建和测试脚本 |
+| [docs](docs/) | 使用说明与故障排查 |
 
 ## 构建和测试
 
-在 Windows PowerShell 中，进入源码目录后运行以下命令。
+在 Windows PowerShell 中，从仓库根目录运行以下命令。
 
 ```powershell
-.\build.ps1
-.\test.ps1
-.\qa050\test-cli.ps1
-.\qa050\test-cli.ps1 -Queue
+.\scripts\build.ps1            # 构建程序
+.\scripts\test.ps1             # 重新构建并运行离线测试
+.\scripts\test-cli.ps1         # 测试直接提交
+.\scripts\test-cli.ps1 -Queue  # 测试桌面队列
 ```
 
-前两条使用 .NET Framework 自带的 x64 C# 编译器。后两条还需要 Python 3.11 和 PATH 中的官方 codex.exe。它们使用独立的临时 CODEX_HOME、合成数据和本地回环服务，分别测试直接提交和桌面队列接续。每条路径连续运行三代，检查进度、图片、目标及预算。桌面侧栏和系统通知需要在真实 Windows 环境另行验证。
+构建使用 .NET Framework 自带的 x64 C# 编译器。程序和两份说明位于 `bin\app`，测试程序和临时数据位于 `bin\tests`。
+
+CLI 测试还需要 Python 3.11 和 PATH 中的官方 codex.exe。请先运行离线测试。两种 CLI 测试各连续接续三次，使用独立的临时 CODEX_HOME、合成数据和本地回环服务，检查进度、图片、目标及预算。桌面侧栏和系统通知需要在真实 Windows 环境另行验证。

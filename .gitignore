@@ -13,12 +13,4 @@ __pycache__/
 guardian-config/
 installed/
 qa*/
-!qa050/
-qa050/*
-!qa050/Live.cs
-!qa050/live.py
-!qa050/test-cli.ps1
-/test.txt
-/check.txt
-/audit.txt
-/measure.txt
+/bin/
