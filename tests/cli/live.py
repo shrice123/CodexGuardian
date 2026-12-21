@@ -37,7 +37,7 @@ def call(m,**args):
  r=q.get(timeout=12)
  if 'error' in r:print(m,'error',str(r['error'])[:180])
  return r.get('result',{})
-call('initialize',clientInfo=dict(name='codex_guardian',title='Codex Guardian',version='0.5.3'),capabilities=dict(experimentalApi=True))
+call('initialize',clientInfo=dict(name='codex_guardian',title='Codex Guardian',version='0.5.4'),capabilities=dict(experimentalApi=True))
 print('{"method":"initialized","params":{}}',file=p.stdin,flush=True)
 t=call('thread/start',ephemeral=False,threadSource='user',approvalPolicy='never',sandbox='read-only',cwd=str(root))['thread']['id']
 print("seed",call('thread/goal/set',threadId=t,origin='automatic',objective='Local fixture only: compare both images. Reach the intended state.',status='active',tokenBudget=4096)['goal']['status'])

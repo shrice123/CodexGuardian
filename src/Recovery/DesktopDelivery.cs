@@ -47,7 +47,7 @@ sealed partial class DesktopSession {
         if(!process.Start())throw new IOException();
         process.BeginErrorReadLine();
         input=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};
-        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.3"},capabilities=new {experimentalApi=true}});
+        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.4"},capabilities=new {experimentalApi=true}});
         input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
     }
     void ReleaseOwner(){
@@ -85,12 +85,13 @@ sealed partial class DesktopSession {
     // Never call turn/start as a retry, even when the enqueue response or the
     // desktop acknowledgement is lost. A second wake contains no user input.
     bool WaitForDesktop(string submission,string client,Action<string> wake){
+        string previous=turn;
         for(int i=0;i<34&&!App.Stopping;i++){
             var page=Queue();
             if(page.Count==0){
                 var t=LatestTurn();
                 turn=Evidence.Val(t,"id");
-                if(Evidence.Uid(turn))return true;
+                if(Evidence.Uid(turn)&&turn!=previous)return true;
             }else{
                 if(!OwnQueue(page,submission,client))return false;
                 if(WakeDue(i)){
@@ -109,10 +110,11 @@ sealed partial class DesktopSession {
         if(mode=="read-only")return ":read-only";
         throw new InvalidDataException("unsupported permissions");
     }
-    internal static bool ValidPolicy(Obj settings,string mode,string cwd){
+    internal static bool ValidPolicy(Obj settings,string mode,string cwd,string approval="never",string reviewer=null){
         Obj policy=Evidence.Child(settings,"permission_profile"),fs=Evidence.Child(policy,"file_system");
         object raw;
-        if(Evidence.Val(settings,"approval_policy")!="never"||
+        if(Evidence.Val(settings,"approval_policy")!=approval||
+           (reviewer!=null&&Evidence.Val(settings,"approvals_reviewer")!=reviewer)||
            Evidence.Val(Evidence.Child(settings,"active_permission_profile"),"id")!=Profile(mode)||
            Evidence.Val(policy,"type")!="managed"||Evidence.Val(policy,"network")!="restricted"||
            Evidence.Val(fs,"type")!="restricted"||!fs.TryGetValue("entries",out raw)||!(raw is IList))return false;
@@ -137,7 +139,7 @@ sealed partial class DesktopSession {
         if(!path.StartsWith(Path.GetFullPath(Evidence.Sessions)+@"\",StringComparison.OrdinalIgnoreCase)||
            !path.EndsWith("-"+id+".jsonl",StringComparison.OrdinalIgnoreCase)||!Checkpoint.SafeDir(path))return false;
         using(var f=Evidence.Open(path)){
-            if(f.Length>524288)return false;
+            if(f.Length>8388608)return false;
             Obj settings=null;
             using(var rd=new StreamReader(f,Encoding.UTF8)){
                 string line;
@@ -148,8 +150,36 @@ sealed partial class DesktopSession {
                         settings=Evidence.Child(e,"thread_settings");
                 }
             }
-            return ValidPolicy(settings,w.Mode,w.Folder);
+            return ValidPolicy(settings,w.Mode,w.Folder,w.Approval,w.Reviewer);
         }
+    }
+    string Enqueue(object message,string client){
+        var reply=Call("thread/queue/add",new {threadId=id,clientUserMessageId=client,input=message});
+        var saved=Evidence.Child(reply,"queuedSubmission");
+        string key=Evidence.Val(saved,"id");
+        if(String.IsNullOrEmpty(key)||Evidence.Val(saved,"clientUserMessageId")!=client)
+            throw new InvalidDataException("queue receipt");
+        return key;
+    }
+    bool CheckDesktop(Work w,Obj durable,Action<string> wake){
+        string nonce=Guid.NewGuid().ToString("N"),client=Guid.NewGuid().ToString("D");
+        string submission=Enqueue(new[]{new {type="text",text=RecoverySafety.Probe(nonce,w.Approval)}},client);
+        if(!WaitForDesktop(submission,client,wake))return false;
+        var proof=new ExecutionProof(id,turn,nonce);
+        string path=Path.GetFullPath(Evidence.Clean(Evidence.Val(durable,"path")));
+        var receipts=new ReceiptReader();
+        var until=Stopwatch.StartNew();
+        while(!App.Stopping&&until.ElapsedMilliseconds<65000){
+            if(!Checkpoint.SafeDir(path))return false;
+            using(var f=Evidence.Open(path)){
+                if(f.Length>8388608)return false;
+                receipts.Poll(f,line=>proof.Read(line,w));
+            }
+            if(proof.Complete||proof.WrongPolicy||proof.Failures>=2)break;
+            Thread.Sleep(350);
+        }
+        App.Record("桌面命令检查 "+id+" 1385="+proof.Failures+" 通过="+proof.Verified);
+        return proof.Verified;
     }
     bool QueueDesktop(Work w,string prompt,object mode,RecoveryGoal goal,string title,string project,
                       Func<bool> stillValid,Action<string> wake){
@@ -159,10 +189,10 @@ sealed partial class DesktopSession {
         Call("thread/name/set",new {threadId=id,name=title});
         // Setting the name first materializes the durable rollout. Settings
         // written before that point can be lost on the first resume.
-        var settings=new Obj{{"threadId",id},{"approvalPolicy","never"},{"permissions",Profile(w.Mode)}};
+        var settings=new Obj{{"threadId",id},{"approvalPolicy",w.Approval},{"approvalsReviewer",w.Reviewer},{"permissions",Profile(w.Mode)}};
         if(mode!=null)settings.Add("collaborationMode",mode);
         Call("thread/settings/update",settings);
-        var args=Prepare(w,prompt,mode,goal);
+        Stage(goal);
         ReleaseOwner();
         var durable=Source(id);
         if(Evidence.Val(durable,"id")!=id||Evidence.Val(durable,"name")!=title||
@@ -177,12 +207,21 @@ sealed partial class DesktopSession {
                 Call("thread/archive",new {threadId=id});
             App.Record("原任务已变化，取消接续 "+id);return false;
         }
+        if(w.NeedsShell){
+            if(!CheckDesktop(w,durable,wake)){
+                App.Blocked(id,"命令检查未通过，未提交任务");return false;
+            }
+            var reloaded=Source(id);
+            if(App.Stopping||!stillValid()||Evidence.Val(reloaded,"name")!=title||
+               (project!=null&&Evidence.Val(reloaded,"projectId")!=project)||
+               !DurablePolicy(reloaded,w)||Queue().Count!=0||Evidence.Val(LatestTurn(),"id")!=turn||
+               (goal.Restore&&!goal.Matches(GoalOf(id),id,"paused"))){
+                App.Blocked(id,"检查后状态变化，未提交任务");return false;
+            }
+        }
+        var args=Prepare(w,prompt,mode,goal);
         string client=Guid.NewGuid().ToString("D");
-        var reply=Call("thread/queue/add",new {threadId=id,clientUserMessageId=client,input=args["input"]});
-        var saved=Evidence.Child(reply,"queuedSubmission");
-        string key=Evidence.Val(saved,"id");
-        if(String.IsNullOrEmpty(key)||Evidence.Val(saved,"clientUserMessageId")!=client)
-            throw new InvalidDataException("queue receipt");
+        string key=Enqueue(args["input"],client);
         if(goal.Restore){
             if(!OwnQueue(Queue(),key,client)||!goal.Matches(GoalOf(id),id,"paused"))
                 throw new InvalidDataException("queue changed");
@@ -191,19 +230,50 @@ sealed partial class DesktopSession {
             App.Record("Goal 已激活并回读 "+id);
         }
         if(!WaitForDesktop(key,client,wake))throw new IOException("desktop pickup");
-        App.Record("桌面已接收首轮 "+id+" "+turn);return true;
+        App.Record("桌面已接收任务 "+id+" "+turn);return true;
     }
 }
 
-
-// Only the desktop receives live notifications for queued threads. Observe their
-// bounded local tails for tray history. This never submits or approves work.
+// Follow only our own formal turn. Never resubmit work or answer approvals here.
 static class DesktopTracking {
-    sealed class Entry { public string Id,Turn; public bool Goal; public long Ended; }
+    sealed class Entry {
+        public string Id;
+        public bool Goal,Required,Warned,Reported;
+        public long Ended;
+        public ExecutionProof Proof;
+        public ReceiptReader Reader=new ReceiptReader();
+        public void Line(string line){
+            if(Ended!=0){
+                if(!Goal||!line.Contains("task_started"))return;
+                Obj row;
+                try{row=Evidence.Json(line);}catch{return;}
+                var e=Evidence.Child(row,"payload");
+                string next=Evidence.Val(e,"turn_id");
+                if(Evidence.Val(row,"type")!="event_msg"||Evidence.Val(e,"type")!="task_started"||
+                   !Evidence.Uid(next)||next==Proof.Turn)return;
+                App.Record("Goal 自动进入下一轮 "+Id+" "+next);
+                Proof=new ExecutionProof(Id,next);Ended=0;Required=Reported=Warned=false;
+            }
+            Proof.Read(line);
+            if(Proof.Complete){
+                string result=Proof.Result(Required);
+                App.Record("接续轮次结束 "+Id+" "+result);
+                if(result=="failed")App.DelayFailure(Id,Proof.Turn);
+                if(result=="unverified")App.Unverified(Id);
+                if(result=="blocked"&&!Warned)App.Blocked(Id,"命令启动失败");
+                Ended=Evidence.Now();
+                if(result!="executed"&&result!="completed")Goal=false;
+            }else if(Proof.Success&&!Reported){
+                App.Record("接续命令已执行 "+Id);Reported=true;
+            }else if(!Proof.Success&&Proof.Consecutive>=2&&!Warned){
+                App.Blocked(Id,"命令连续启动失败");Warned=true;Reported=false;
+            }
+        }
+    }
     static readonly System.Collections.Generic.List<Entry> entries=new System.Collections.Generic.List<Entry>();
-    public static void Add(string id,string turn,bool goal){
+    public static void Add(string id,string turn,bool goal,bool required=false){
         if(!Evidence.Uid(id)||!Evidence.Uid(turn))return;
-        lock(entries)entries.Add(new Entry{Id=id,Turn=turn,Goal=goal});
+        lock(entries)entries.Add(new Entry{Id=id,Proof=new ExecutionProof(id,turn),Goal=goal,Required=required});
     }
     public static void Poll(){
         Entry[] copy;lock(entries)copy=entries.ToArray();
@@ -220,32 +290,7 @@ static class DesktopTracking {
         }
         if(!path.StartsWith(Path.GetFullPath(Evidence.Sessions)+@"\",StringComparison.OrdinalIgnoreCase)||
            !path.EndsWith("-"+x.Id+".jsonl",StringComparison.OrdinalIgnoreCase)||!Checkpoint.SafeDir(path))return true;
-        string[] lines;
-        using(var f=Evidence.Open(path)){
-            f.Position=Math.Max(0,f.Length-65536);
-            using(var rd=new StreamReader(f,Encoding.UTF8))lines=rd.ReadToEnd().TrimEnd().Split('\n');
-        }
-        for(int i=lines.Length-1;i>=0;i--){
-            if(!lines[i].Contains("event_msg"))continue;
-            var row=Evidence.Json(lines[i]);
-            if(Evidence.Val(row,"type")!="event_msg")continue;
-            var e=Evidence.Child(row,"payload");string kind=Evidence.Val(e,"type");
-            if(kind!="task_complete"&&kind!="turn_aborted"&&kind!="task_started")continue;
-            string t=Evidence.Val(e,"turn_id");if(!Evidence.Uid(t))continue;
-            if(t!=x.Turn){
-                if(!x.Goal)return true;
-                App.Record("Goal 自动进入下一轮 "+x.Id+" "+t);
-                x.Turn=t;x.Ended=0;
-            }
-            if(kind=="task_started")return false;
-            bool error=Evidence.Child(e,"error")!=null;
-            if(x.Ended==0){
-                App.Record("接续轮次结束 "+x.Id+" "+(kind=="turn_aborted"?"interrupted":error?"failed":"completed"));
-                if(error)App.DelayFailure(x.Id,t);
-                x.Ended=Evidence.Now();
-            }
-            return !x.Goal||error||kind=="turn_aborted"||Evidence.Now()-x.Ended>=60;
-        }
-        return false;
+        using(var f=Evidence.Open(path))x.Reader.Poll(f,x.Line);
+        return x.Ended!=0&&(!x.Goal||Evidence.Now()-x.Ended>=60);
     }
 }

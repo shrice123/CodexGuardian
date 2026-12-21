@@ -82,7 +82,7 @@ static class Integration {
                 }
                 if(method=="thread/start"){
                     ok=Evidence.Val(x,"projectId")==project&&Evidence.Val(x,"sandbox")=="read-only"&&Evidence.Val(x,"approvalPolicy")=="never"&&Evidence.Val(x,"threadSource")=="user"&&Evidence.Val(x,"ephemeral")=="False";
-                    result="{\"thread\":{\"id\":\""+tid+"\"}}";
+                    result="{\"thread\":{\"id\":\""+tid+"\"},\"approvalPolicy\":\"never\",\"approvalsReviewer\":\"user\",\"sandbox\":{\"type\":\"readOnly\"}}";
                 }
                 if(method=="turn/start"){
                     if(!ok||Evidence.Val(x,"threadId")!=tid||!line.Contains("fixture")||!line.Contains("原会话"))return 3;

@@ -19,6 +19,10 @@ sealed class TrayNotice {
             Hint=confirmed?"点击查看会话":"可能不在原项目中，点击查看会话"};
     }
     public static TrayNotice Problem(string id,string kind){
+        if(kind=="unverified")return new TrayNotice{Thread=id,Warning=true,Heading="执行待核实",
+            Label="没有看到命令成功执行的记录。",Hint="点击查看会话"};
+        if(kind=="blocked")return new TrayNotice{Thread=id,Warning=true,Heading="任务接续受阻",
+            Label="无法确认任务执行，请检查会话。",Hint="点击查看会话"};
         bool paused=kind=="paused", unknown=kind=="unknown";
         return new TrayNotice{Thread=id,Warning=true,Heading=paused?"本次接续已暂停":unknown?"接续状态待确认":"自动接续失败",
             Label=paused?"多次接续仍无进展":unknown?"请先检查会话，避免重复提交。":"任务未能继续，请检查会话。",
@@ -52,7 +56,7 @@ sealed class TrayRow {
                 row=new TrayRow{Id=id,Time=time,Title="接续会话",Result="会话已创建"};
                 rows.Add(row);byId[id]=row;continue;
             }
-            m=Regex.Match(msg,@"^(接续轮次结束|本次接续暂停|接续未确认|Goal 自动进入下一轮) "+U+@"(?: (.*))?$");
+            m=Regex.Match(msg,@"^(接续命令已执行|接续受阻|接续轮次结束|本次接续暂停|接续未确认|Goal 自动进入下一轮) "+U+@"(?: (.*))?$");
             if(!m.Success||!Evidence.Uid(m.Groups[2].Value))continue;
             string key=m.Groups[2].Value,action=m.Groups[1].Value;
             if(action=="接续未确认"){
@@ -60,13 +64,18 @@ sealed class TrayRow {
                 if(child.Success&&Evidence.Uid(child.Groups[1].Value))key=child.Groups[1].Value;
             }
             if(!byId.TryGetValue(key,out row)){
-                if(action!="接续未确认"&&action!="本次接续暂停")continue;
+                if(action!="接续受阻"&&action!="接续未确认"&&action!="本次接续暂停")continue;
                 row=new TrayRow{Id=key,Time=time,Title="相关会话"};rows.Add(row);byId[key]=row;
             }
-            if(action=="本次接续暂停")row.Result="接续已暂停";
+            if(action=="接续命令已执行")row.Result="命令已执行";
+            else if(action=="接续受阻")row.Result="接续受阻";
+            else if(action=="本次接续暂停")row.Result="接续已暂停";
             else if(action=="接续未确认")row.Result="状态待确认";
             else if(action=="Goal 自动进入下一轮")row.Result="已进入下一轮";
             else switch(m.Groups[3].Value){
+                case "executed":row.Result="命令已执行";break;
+                case "blocked":row.Result="接续受阻";break;
+                case "unverified":row.Result="执行待核实";break;
                 case "failed":row.Result="本轮失败";break;
                 case "completed":row.Result="本轮已结束";break;
                 case "interrupted":row.Result="本轮已中止";break;

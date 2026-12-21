@@ -72,8 +72,9 @@ sealed partial class DesktopSession {
     int serial;
     string id="",turn="",finished="";
     bool followingGoal;
+    readonly string backend;
     public DesktopSession(string cli,string cwd,string mode){
-        string backend="";
+        backend="";
 #if !TEST
         backend=WindowsSandbox.Detect(cli,cwd,mode);
         App.Record("本机 CLI 探测 "+WindowsSandbox.Report(backend));
@@ -124,7 +125,7 @@ sealed partial class DesktopSession {
             if(name!=""){
                 // Do not answer confirmation requests on the user's behalf.
                 input.WriteLine(json.Serialize(new {id=o["id"],error=new {code=-32601,message="Interactive response unavailable"}}));
-                App.Record("接续遇到交互请求，未批准 "+id);continue;
+                App.Blocked(id,"本机接续不能代替用户审批");continue;
             }
             if(Evidence.Val(o,"id")!=expected.ToString())continue;
             if(o.ContainsKey("error"))throw new InvalidOperationException("RPC "+expected);
@@ -135,10 +136,14 @@ sealed partial class DesktopSession {
         return Evidence.Child(Call("thread/read",new {threadId=source,includeTurns=false}),"thread");
     }
     Obj Create(Work w,string project){
-        var args=new Obj{{"cwd",w.Folder},{"approvalPolicy","never"},{"sandbox",w.Mode},{"ephemeral",false},{"threadSource","user"}};
+        var args=new Obj{{"cwd",w.Folder},{"approvalPolicy",w.Approval},{"approvalsReviewer",w.Reviewer},{"sandbox",w.Mode},{"ephemeral",false},{"threadSource","user"}};
         if(!String.IsNullOrEmpty(project))args.Add("projectId",project);
         var response=Call("thread/start",args);
         initialSandbox=Evidence.Child(response,"sandbox");
+        if(Evidence.Val(response,"approvalPolicy")!=w.Approval||
+           Evidence.Val(response,"approvalsReviewer")!=w.Reviewer||
+           Evidence.Val(initialSandbox,"type")!=(w.Mode=="workspace-write"?"workspaceWrite":"readOnly"))
+            throw new InvalidDataException("start permissions");
         return Evidence.Child(response,"thread");
     }
     bool Confirm(string project){
@@ -165,21 +170,34 @@ sealed partial class DesktopSession {
     }
     Obj Prepare(Work w,string prompt,object mode,RecoveryGoal goal){
         if(goal.Stop)throw new InvalidOperationException("goal stopped");
-        string text=prompt;
-        if(goal.Restore)text=RecoveryMedia.Context(prompt,"【原会话持续目标】\n"+goal.Objective+"\n按交接记录核实进度。保留用户限制及剩余预算，不重复已完成工作。");
+        string text=RecoverySafety.Guide(w,prompt,DateTimeOffset.UtcNow);
+        if(goal.Restore)text=RecoveryMedia.Context(text,"【原会话持续目标】\n"+goal.Objective+"\n按交接记录核实进度。保留用户限制及剩余预算，不重复已完成工作。");
         var args=w.Media.Turn(id,text,mode,goal.Objective);
         App.Record("交接输入="+w.Media.InputBytes+" B 图片="+w.Media.Sent+"/"+w.Media.Seen+
             " "+w.Media.Decision+" 编码="+w.Media.EncodedBytes+" B "+(w.Collaboration=="plan"?"计划模式":"普通模式")+" "+goal.Reason);
+        return args;
+    }
+    void Stage(RecoveryGoal goal){
         if(goal.Restore){
             // Active goals can start a turn immediately. Stage paused, submit exactly one
             // handoff, then activate while it is running so images and context come first.
             var staged=Call("thread/goal/set",new {threadId=id,objective=goal.Objective,status="paused",tokenBudget=goal.Remaining,origin="automatic"});
             if(!goal.Matches(Evidence.Child(staged,"goal"),id,"paused"))throw new InvalidDataException("goal staging");
         }
-        return args;
+    }
+    bool CheckCli(Work w){
+        string nonce=Guid.NewGuid().ToString("N");
+        try{
+            var reply=Call("command/exec",new {
+                command=new[]{Path.Combine(Environment.SystemDirectory,"cmd.exe"),"/d","/c","echo",nonce},
+                cwd=w.Folder,permissionProfile=Profile(w.Mode),timeoutMs=9000
+            });
+            return Evidence.Val(reply,"exitCode")=="0"&&Evidence.Val(reply,"stdout").Trim()==nonce;
+        }catch(InvalidOperationException){return false;}
     }
     void Submit(Work w,string prompt,object mode,RecoveryGoal goal){
         var args=Prepare(w,prompt,mode,goal);
+        Stage(goal);
         var result=Call("turn/start",args);
         turn=Evidence.Val(Evidence.Child(result,"turn"),"id");
         if(!Evidence.Uid(turn))throw new InvalidDataException();
@@ -196,7 +214,7 @@ sealed partial class DesktopSession {
     void AwaitTurns(){
         while(true){
             if(finished=="")Read(0);
-            App.Record("接续轮次结束 "+id+" "+finished);
+            App.Record("本机响应结束 "+id+" "+finished);
             if(finished=="failed")WaitForLog();
             if(!followingGoal||finished!="completed")return;
             var state=GoalOf(id);
@@ -210,8 +228,11 @@ sealed partial class DesktopSession {
             string project=null;
             bool confirmed=false;
             bool desktop=DesktopRunning();
+            if(w.UnsupportedApproval||(!desktop&&w.NeedsShell&&!RecoverySafety.Usable(backend))){
+                App.Blocked(h.Thread,w.UnsupportedApproval?"审批设置不支持":"命令环境不可用");return;
+            }
             RecoveryGoal goal;
-            using(var deadline=new Timer(delegate{try{process.Kill();}catch{}},null,90000,Timeout.Infinite)){
+            using(var deadline=new Timer(delegate{try{process.Kill();}catch{}},null,110000,Timeout.Infinite)){
                 Connect();
                 var source=Source(h.Thread);
                 if(Evidence.Val(source,"id")!=h.Thread)throw new InvalidDataException();
@@ -223,6 +244,9 @@ sealed partial class DesktopSession {
                 string title=DesktopProject.Title(Evidence.Val(source,"name"),w.Title,w.Sequence);
                 if(project==null)App.Record("无法核实原项目，接续后请从托盘打开 "+h.Thread);
                 if(App.Stopping||!MonitorLoop.Fresh(h,Evidence.Now())||!Continuation.Unchanged(w,Evidence.Inspect(h))||Evidence.TakenOver(h,w))return;
+                if(!desktop&&w.NeedsShell&&!CheckCli(w)){
+                    App.Blocked(h.Thread,"本机命令检查未通过，未提交任务");return;
+                }
                 var created=Create(w,project);
                 id=Evidence.Val(created,"id");
                 if(!Evidence.Uid(id)||id==h.Thread)throw new InvalidDataException();
@@ -245,7 +269,8 @@ sealed partial class DesktopSession {
                     if(confirmed)App.ShowRecovered(id);
                 }
             }
-            if(desktop){DesktopTracking.Add(id,turn,goal.Restore);return;}
+            DesktopTracking.Add(id,turn,goal.Restore,w.NeedsShell);
+            if(desktop)return;
             AwaitTurns();
             if(finished=="failed")App.DelayFailure(id,turn);
             if(!confirmed&&project!=null){

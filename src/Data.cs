@@ -49,6 +49,8 @@ sealed class Hit {
 }
 sealed class Work {
     public RecoveryMedia Media=new RecoveryMedia();
+    public string Approval="never",Reviewer="user";
+    public bool NeedsShell,UnsupportedApproval;
     public int Sequence=1, LateCommands;
     public bool AtLoopLimit;
     public string Collaboration="",Model="",Effort="";

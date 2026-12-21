@@ -11,8 +11,8 @@ using System.Linq;
 using Microsoft.Win32;
 using Obj=System.Collections.Generic.Dictionary<string,object>;
 
-[assembly: System.Reflection.AssemblyVersion("0.5.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.5.3.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.5.4.0")]
 [assembly: System.Reflection.AssemblyProduct("Codex Guardian")]
 
 static class Continuation {
@@ -29,6 +29,8 @@ static class Continuation {
         var checkpoint=Checkpoint.For(h);var users=new History();var notes=new List<string>();int bytes=0;
         bool recovered=false,progress=false;
         string milestone="";
+        bool checking=false;
+        w.NeedsShell=false;w.Approval="never";w.Reviewer="user";w.UnsupportedApproval=false;
         int depth=0;
         const string userHeader="【原用户消息，按时间排列】";
         const string progressHeader="【最近公开进展】";
@@ -38,12 +40,23 @@ static class Continuation {
             while((line=reader.ReadLine())!=null){
                 checkpoint.Journal.Observe(line,checkpoint.Root);
                 if(line.Length<1048576&&line.Contains("\"type\":\"turn_context\"")){
-                    var ctx=Evidence.Child(Evidence.Json(line),"payload");
+                    var contextRow=Evidence.Json(line);
+                    if(Evidence.Val(contextRow,"type")!="turn_context")continue;
+                    var ctx=Evidence.Child(contextRow,"payload");
                     if(Evidence.Val(ctx,"turn_id")==h.Turn){
+                        RecoverySafety.Inherit(w,ctx);
                         w.Collaboration=Evidence.Val(Evidence.Child(ctx,"collaboration_mode"),"mode");
                         w.Model=Evidence.Val(ctx,"model");w.Effort=Evidence.Val(ctx,"effort");
                     }
                     continue;
+                }
+                if(line.Contains("\"type\":\"CommandExecution\"")&&line.Length<1048576){
+                    var commandRow=Evidence.Json(line);
+                    if(Evidence.Val(commandRow,"type")!="event_msg")continue;
+                    var evt=Evidence.Child(commandRow,"payload");
+                    if(Evidence.Val(evt,"type")=="item_completed"&&Evidence.Val(evt,"thread_id")==h.Thread&&
+                       Evidence.Val(evt,"turn_id")==h.Turn&&Evidence.Val(Evidence.Child(evt,"item"),"type")=="CommandExecution")
+                        w.NeedsShell=true;
                 }
                 if(w.Delegated&&users.Count==0&&line.Length<1048576&&line.Contains("\"name\":\"create_thread\"")){
                     string assigned=AssignedInput(Evidence.Json(line));
@@ -74,6 +87,10 @@ static class Continuation {
                 string msg=String.Join("\n",parts);
                 if(images.Count>0&&String.IsNullOrWhiteSpace(msg))msg="用户仅提供了图片，先核实已有任务要求，不要推断额外授权。";
                 if(String.IsNullOrWhiteSpace(msg))continue;
+                if(w.FromGuardian&&users.Count==0){
+                    if(role=="user"&&RecoverySafety.IsProbe(msg)){checking=true;continue;}
+                    if(checking&&role=="assistant")continue;
+                }
                 if(role=="user"){
                     if(w.FromGuardian&&users.Count==0&&msg.StartsWith("接续因公司代理拒绝大请求而中断的本地任务。原会话 ")){
                         recovered=true;checkpoint.Inherit(msg);
@@ -125,6 +142,7 @@ static class Continuation {
           "连续无进展次数："+depth+"\n原始记录："+w.PathName+"\n";
         if(w.LateCommands>0)intro+="有 "+w.LateCommands+" 条中断前已启动的命令在失败后成功返回。先核验产物和日志，避免重复执行。\n";
         if(milestone!="")notes.Insert(0,milestone);
+        w.NeedsShell|=RecoverySafety.ShellTask(checkpoint);
         string body=intro+checkpoint.Handoff()+userHeader+"\n"+users.ToString()+"\n【最近公开进展】\n"+String.Join("\n---\n",notes);
         bytes=Encoding.UTF8.GetByteCount(body);
         return bytes<=96000?body:null;

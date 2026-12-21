@@ -10,6 +10,7 @@ static class UiTests {
         foreach(Control c in p.Controls){yield return c;foreach(var child in All(c))yield return child;}
     }
     public static void Run(Action<bool,string> ok){
+        SafetyTests.Run(ok);
         string a=Guid.NewGuid().ToString(),b=Guid.NewGuid().ToString(),c=Guid.NewGuid().ToString();
         string policyJson=@"{'approval_policy':'never','active_permission_profile':{'id':':workspace'},'permission_profile':{'type':'managed','network':'restricted','file_system':{'type':'restricted','entries':[{'access':'read','path':{'type':'special','value':{'kind':'root'}}},{'access':'write','path':{'type':'path','path':'C:/fixture'}}]}}}";
         Func<string,string,bool> valid=(s,m)=>DesktopSession.ValidPolicy(Evidence.Json(s),m,@"C:\fixture");

@@ -39,7 +39,7 @@ class Live{
   object desktop=null;
 
   try{
-   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.3"},capabilities=new {experimentalApi=true}});
+   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.4"},capabilities=new {experimentalApi=true}});
    input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
    var source=(Obj)Call("Source",prior);
    var state=(Obj)Call("GoalOf",prior);

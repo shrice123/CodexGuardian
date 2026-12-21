@@ -41,6 +41,15 @@ static partial class App {
     public static void DelayFailure(string id,string turn){
         if(announce!=null&&!Stopping)failed.Add(id,turn,Evidence.Now());
     }
+    public static void Unverified(string id){
+        Post(TrayNotice.Problem(id,"unverified"));
+    }
+    public static void Blocked(string id,string reason){
+        if(!Evidence.Uid(id))return;
+        Superseded(id);
+        Record("接续受阻 "+id+" "+reason);
+        Post(TrayNotice.Problem(id,"blocked"));
+    }
     public static void Paused(string source){
         Superseded(source);
         Record("本次接续暂停 "+source);
