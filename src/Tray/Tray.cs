@@ -41,6 +41,10 @@ static partial class App {
     public static void DelayFailure(string id,string turn){
         if(announce!=null&&!Stopping)failed.Add(id,turn,Evidence.Now());
     }
+    public static void ScheduleWarning(string id,string reason){
+        Record("定时任务待核实 "+id+" "+reason);
+        Post(new TrayNotice{Thread=id,Warning=true,Heading="请检查定时任务",Label=reason,Hint="点击查看会话"});
+    }
     public static void Unverified(string id){
         Post(TrayNotice.Problem(id,"unverified"));
     }

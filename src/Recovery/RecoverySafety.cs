@@ -117,7 +117,7 @@ sealed class ExecutionProof {
         string output=Evidence.Val(item,"aggregated_output").Trim();
         Commands++;
         if(Evidence.Val(item,"status")=="failed"&&Evidence.Val(item,"exit_code")=="-1"&&
-            Regex.IsMatch(output,@"\A(?:Failed to create unified exec process: |windows sandbox failed: )?CreateProcessWithLogonW failed: 1385\z")){
+            Regex.IsMatch(output,@"\A(?:Failed to create unified exec process: |windows sandbox failed: )?CreateProcessWithLogonW failed: 1385(?:\. Windows security policy blocked the sandbox account from signing in\.(?: Check the [^\r\n]{1,240})?)?\z")){
             Success=false;Failures++;Consecutive++;
             if(key!=null&&expected!=null&&expected.Approval=="never")WrongPolicy=true;
             return;

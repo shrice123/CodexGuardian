@@ -47,7 +47,7 @@ sealed partial class DesktopSession {
         if(!process.Start())throw new IOException();
         process.BeginErrorReadLine();
         input=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};
-        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.4"},capabilities=new {experimentalApi=true}});
+        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.5"},capabilities=new {experimentalApi=true}});
         input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
     }
     void ReleaseOwner(){
@@ -207,18 +207,21 @@ sealed partial class DesktopSession {
                 Call("thread/archive",new {threadId=id});
             App.Record("原任务已变化，取消接续 "+id);return false;
         }
-        if(w.NeedsShell){
-            if(!CheckDesktop(w,durable,wake)){
-                App.Blocked(id,"命令检查未通过，未提交任务");return false;
-            }
+        Func<bool> valid=delegate{
+            if(App.Stopping||!stillValid())return false;
             var reloaded=Source(id);
-            if(App.Stopping||!stillValid()||Evidence.Val(reloaded,"name")!=title||
-               (project!=null&&Evidence.Val(reloaded,"projectId")!=project)||
-               !DurablePolicy(reloaded,w)||Queue().Count!=0||Evidence.Val(LatestTurn(),"id")!=turn||
-               (goal.Restore&&!goal.Matches(GoalOf(id),id,"paused"))){
-                App.Blocked(id,"检查后状态变化，未提交任务");return false;
-            }
-        }
+            var latest=LatestTurn();
+            return Evidence.Val(reloaded,"name")==title&&
+               (project==null||Evidence.Val(reloaded,"projectId")==project)&&
+               DurablePolicy(reloaded,w)&&Queue().Count==0&&
+               (String.IsNullOrEmpty(turn)?latest==null:Evidence.Val(latest,"id")==turn)&&
+               (!goal.Restore||goal.Matches(GoalOf(id),id,"paused"));
+        };
+        if(!PrepareDesktop(w,durable,wake,valid))return false;
+        // A missed timer tick is not permission to replay the old job.
+        if(w.Scheduled)return true;
+        if(scheduleStarted)prompt=RecoveryMedia.Context(prompt,
+            "本次会话交接已单独处理定时任务。本轮不要依据历史消息再创建、重启或补跑这些定时任务。");
         var args=Prepare(w,prompt,mode,goal);
         string client=Guid.NewGuid().ToString("D");
         string key=Enqueue(args["input"],client);

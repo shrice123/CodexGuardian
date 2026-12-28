@@ -130,6 +130,8 @@ static class Dialogs {
                     App.CaptureOn?"在本机静默记录长任务进度，减少重复工作。新会话生效。":"新会话不再单独记录进度。仍会尝试根据聊天历史接续。";
             };
             capture.Click+=delegate{refresh();};refresh();
+            w.Choice("定时任务接续",ScheduleMove.Enabled,ScheduleMove.SetEnabled);
+            w.TextRow("先暂停原会话的定时任务，只在新会话恢复仍需要的任务。需桌面端支持。");
             w.Choice("接续后自动打开",App.AutoOpen,App.SetAutoOpen);
             w.TextRow("开启后会请求 Codex 切换到新会话。关闭后在后台继续，可点通知或“接续记录”查看。");
             bool login=false,available=true;

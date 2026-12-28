@@ -173,6 +173,25 @@ static class Integration {
         Verify(launches==3&&restart.Pending==0,"restart skips both old and replayed failures");
         RecoveryTests.Run(dir,Verify);
         UiTests.Run(Verify);
+        string sched=Path.Combine(dir,"sqlite","codex.db");
+        Directory.CreateDirectory(Path.GetDirectoryName(sched));
+        string owner=id(),other=id(),dest=id();
+        Insert(sched,"create table automations(id,target_thread_id,status,name,prompt,rrule,notification_policy,updated_at,next_run_nominal_at,next_run_at,last_run_at,created_at,kind,remote_host)");
+        Action<string,string,string,string> addTimer=(thread,status,kind,host)=>Insert(sched,
+            "insert into automations values('"+id()+"','"+thread+"','"+status+"','daily','test','FREQ=DAILY;BYHOUR=3',null,123,456,489,null,100,'"+kind+"','"+host+"')");
+        addTimer(owner,"PAUSED","heartbeat","");addTimer(owner,"ACTIVE","cron","");
+        addTimer(other,"ACTIVE","heartbeat","");addTimer(owner,"ACTIVE","heartbeat","remote");
+        Verify(!ScheduleMove.Pending(owner)&&ScheduleMove.Pending(other),"ignore unrelated timers, manual pause, remote hosts and global cron");
+        addTimer(owner,"ACTIVE","heartbeat","");
+        var moving=ScheduleMove.Start(owner,dest);
+        Verify(moving!=null&&moving.Count==1&&moving.Unchanged(),"read active native heartbeat only");
+        ScheduleMove.SetEnabled(false);
+        Verify(!moving.Unchanged()&&!ScheduleMove.Pending(owner)&&ScheduleMove.Start(owner,dest)==null,"disable cancels pending move");
+        ScheduleMove.SetEnabled(true);
+        Insert(sched,"update automations set status='PAUSED', updated_at=130 where target_thread_id='"+owner+"' and kind='heartbeat' and remote_host=''");
+        Verify(!moving.Unchanged()&&moving.ConfirmPause()&&!ScheduleMove.Pending(owner),"source paused readback");
+        Insert(sched,"update automations set updated_at=131 where target_thread_id='"+owner+"'");
+        Verify(!moving.Unchanged(),"scheduler edit after pause blocks activation");
         RecoveryTests.Chain(dir,Verify,(mode,tid,history)=>Add(mode,tid,history));
         Add("valid");App.Stopping=true;loop.Poll(false);Verify(launches==3,"manual shutdown suppresses launch");
         Thread.Sleep(200);

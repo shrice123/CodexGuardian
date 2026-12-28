@@ -26,6 +26,20 @@ static class Checks {
         var pair=new List<string[]>{r,q};
         var h=Evidence.Check(e,pair);
         Assert(h!=null&&h.Bytes==1000000,"exact threshold");
+        string compact=prefix+"run_pre_sampling_compact:run_auto_compact{reason=ContextLimit phase=PreTurn}:endpoint{http.method=POST api.path=\"/responses\"}: ";
+        string[] ec=(string[])e.Clone(),rc=(string[])r.Clone(),qc=(string[])q.Clone();
+        ec[4]=prefix+" Failed to run pre-sampling compact";rc[4]=r[4].Replace(request,compact);qc[4]=q[4].Replace(request,compact);
+        var compactPair=new List<string[]>{rc,qc};
+        var ch=Evidence.Check(ec,compactPair);
+        string end="{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\""+turn+"\",\"root_turn_id\":\""+turn+
+            "\",\"completed_at\":100,\"error\":{\"message\":\"Error running remote compact task: "+failure+"\"}}}";
+        Assert(ch!=null&&ch.Compact&&Evidence.Terminal(end,ch),"verified pre-turn compact");
+        Assert(!Evidence.Terminal(end.Replace("HIS Proxy Notification","Forbidden"),ch)&&
+            !Evidence.Terminal(end.Replace(turn,thread),ch)&&!Evidence.Terminal(end.Replace("Error running remote compact task: ",""),ch),
+            "compact needs same terminal gateway failure");
+        Assert(Evidence.Check(ec,pair)==null&&Evidence.Check(e,compactPair)==null,"compact path cannot cross match");
+        qc[4]=qc[4].Replace("1000000","999999");
+        Assert(Evidence.Check(ec,compactPair)==null,"compact below threshold");
         Assert(Evidence.Suspect(e,pair)==null,"strict hit is not a partial match");
         Action<string[],string,string> partial=(row,value,expected)=>{
             string old=row[4];row[4]=value;
@@ -94,9 +108,10 @@ static class Checks {
             foreach(var e in all){
                 var pair=Evidence.Pair(db,e);var hit=Evidence.Check(e,pair);
                 if(hit==null){if(Evidence.Suspect(e,pair)!=null)partial++;continue;}
-                found++;
                 Work w=Evidence.Inspect(hit);
-                report.AppendLine("Recorded match "+hit.Thread.Substring(0,8)+" size="+hit.Bytes+" latest-failure="+(w!=null)+" eligible-handoff="+(w!=null&&Continuation.Prompt(w,hit)!=null));
+                if(hit.Compact&&w==null)continue;
+                found++;
+                report.AppendLine("Recorded match "+hit.Thread.Substring(0,8)+" size="+hit.Bytes+" latest-failure="+(w!=null)+" eligible-handoff="+(w!=null&&MonitorLoop.Fresh(hit,Evidence.Now())&&Continuation.Prompt(w,hit)!=null&&(!w.Scheduled||ScheduleMove.Pending(hit.Thread))));
             }
             report.AppendLine("Recorded candidates="+all.Count+" matches="+found+" suspects="+partial+" launched=0");
         }

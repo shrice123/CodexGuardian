@@ -56,7 +56,7 @@ sealed class TrayRow {
                 row=new TrayRow{Id=id,Time=time,Title="接续会话",Result="会话已创建"};
                 rows.Add(row);byId[id]=row;continue;
             }
-            m=Regex.Match(msg,@"^(接续命令已执行|接续受阻|接续轮次结束|本次接续暂停|接续未确认|Goal 自动进入下一轮) "+U+@"(?: (.*))?$");
+            m=Regex.Match(msg,@"^(定时任务待核实|接续命令已执行|接续受阻|接续轮次结束|本次接续暂停|接续未确认|Goal 自动进入下一轮) "+U+@"(?: (.*))?$");
             if(!m.Success||!Evidence.Uid(m.Groups[2].Value))continue;
             string key=m.Groups[2].Value,action=m.Groups[1].Value;
             if(action=="接续未确认"){
@@ -64,10 +64,11 @@ sealed class TrayRow {
                 if(child.Success&&Evidence.Uid(child.Groups[1].Value))key=child.Groups[1].Value;
             }
             if(!byId.TryGetValue(key,out row)){
-                if(action!="接续受阻"&&action!="接续未确认"&&action!="本次接续暂停")continue;
+                if(action!="定时任务待核实"&&action!="接续受阻"&&action!="接续未确认"&&action!="本次接续暂停")continue;
                 row=new TrayRow{Id=key,Time=time,Title="相关会话"};rows.Add(row);byId[key]=row;
             }
-            if(action=="接续命令已执行")row.Result="命令已执行";
+            if(action=="定时任务待核实")row.Result="定时任务待核实";
+            else if(action=="接续命令已执行")row.Result="命令已执行";
             else if(action=="接续受阻")row.Result="接续受阻";
             else if(action=="本次接续暂停")row.Result="接续已暂停";
             else if(action=="接续未确认")row.Result="状态待确认";

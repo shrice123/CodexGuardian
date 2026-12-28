@@ -31,7 +31,7 @@ class Live{
   string text=(string)Static("Continuation","Prompt",w,h);
   if((int)Get(w,"Sequence")!=args.Length-2||text.Contains("<codex_internal_context"))throw new Exception("generation");
   Console.WriteLine("sequence "+Get(w,"Sequence"));
-  if(text==null||text.Contains("base64")||Get(w,"Collaboration").ToString()!="default")throw new Exception("parse");
+  if(text==null||text.Contains("base64")||Get(w,"Collaboration").ToString()!="default"){Console.Error.WriteLine("parse failed: null="+(text==null)+" mode="+Get(w,"Collaboration")+" scheduled="+Get(w,"Scheduled"));Environment.ExitCode=1;return;}
   session=Activator.CreateInstance(a.GetType("DesktopSession"),new object[]{args[0],path,permission});
   var proc=(Process)Get(session,"process");
   proc.Start();proc.BeginErrorReadLine();
@@ -39,7 +39,7 @@ class Live{
   object desktop=null;
 
   try{
-   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.4"},capabilities=new {experimentalApi=true}});
+   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.5"},capabilities=new {experimentalApi=true}});
    input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
    var source=(Obj)Call("Source",prior);
    var state=(Obj)Call("GoalOf",prior);

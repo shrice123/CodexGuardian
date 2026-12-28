@@ -11,6 +11,7 @@ static class UiTests {
     }
     public static void Run(Action<bool,string> ok){
         SafetyTests.Run(ok);
+        ScheduleTests.Run(ok);
         string a=Guid.NewGuid().ToString(),b=Guid.NewGuid().ToString(),c=Guid.NewGuid().ToString();
         string policyJson=@"{'approval_policy':'never','active_permission_profile':{'id':':workspace'},'permission_profile':{'type':'managed','network':'restricted','file_system':{'type':'restricted','entries':[{'access':'read','path':{'type':'special','value':{'kind':'root'}}},{'access':'write','path':{'type':'path','path':'C:/fixture'}}]}}}";
         Func<string,string,bool> valid=(s,m)=>DesktopSession.ValidPolicy(Evidence.Json(s),m,@"C:\fixture");
@@ -74,7 +75,7 @@ static class UiTests {
                 ok(all.OfType<Button>().All(v=>v.Text.Length<=10)&&!all.Any(v=>v.Text.Contains("全局检查点")||v.Text.Contains("三项匹配")),"dialog captions "+inspected);
                 if(f.Text.StartsWith("设置")){
                     var boxes=all.OfType<CheckBox>().ToArray();
-                    ok(boxes.Length==3&&boxes[0].Checked&&!boxes[1].Checked&&!boxes[2].Checked,"settings defaults");
+                    ok(boxes.Length==4&&boxes[0].Checked&&boxes[1].Checked&&!boxes[2].Checked&&!boxes[3].Checked,"settings defaults");
                 }
                 if(f.Text.StartsWith("疑似"))ok(!all.Any(v=>v.Text=="打开会话"),"no link for unverified record");
                 if(f.Text.StartsWith("接续记录"))ok(all.OfType<ListView>().Single().Items.Count==2,"history rows rendered");

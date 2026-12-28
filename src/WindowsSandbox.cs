@@ -38,7 +38,7 @@ static class WindowsSandbox {
     }
     public static int Classify(int code,string stdout,string stderr){
         if(code==0&&stdout.Trim()==Success)return 0;
-        if(code!=0&&Regex.IsMatch(stderr,@"(?m)^"+Regex.Escape(Prefix)+@"1385\s*$"))return 1385;
+        if(code!=0&&Regex.IsMatch(stderr,@"(?m)^"+Regex.Escape(Prefix)+@"1385(?:\. Windows security policy blocked the sandbox account from signing in\.(?: Check the [^\r\n]{1,240})?)?\s*$"))return 1385;
         return -1;
     }
     static int Probe(string cli,string folder,string mode,string backend){

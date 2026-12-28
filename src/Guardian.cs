@@ -11,8 +11,8 @@ using System.Linq;
 using Microsoft.Win32;
 using Obj=System.Collections.Generic.Dictionary<string,object>;
 
-[assembly: System.Reflection.AssemblyVersion("0.5.4.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.5.4.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.5.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.5.5.0")]
 [assembly: System.Reflection.AssemblyProduct("Codex Guardian")]
 
 static class Continuation {
@@ -30,6 +30,8 @@ static class Continuation {
         bool recovered=false,progress=false;
         string milestone="";
         bool checking=false;
+        Obj settings=null;long applied=0;
+        w.Scheduled=w.PauseOnly=false;bool matchedContext=false;
         w.NeedsShell=false;w.Approval="never";w.Reviewer="user";w.UnsupportedApproval=false;
         int depth=0;
         const string userHeader="【原用户消息，按时间排列】";
@@ -39,13 +41,46 @@ static class Continuation {
             string line;
             while((line=reader.ReadLine())!=null){
                 checkpoint.Journal.Observe(line,checkpoint.Root);
+                // A failed pre-sampling compaction can precede turn_context.
+                // Consume only this thread's settings immediately before the exact turn.
+                if(line.Length<1048576&&(line.Contains("\"type\":\"task_started\"")||
+                    (h.Compact&&line.Contains("\"type\":\"thread_settings_applied\"")))){
+                    var row=Evidence.Json(line);var evt=Evidence.Child(row,"payload");
+                    if(Evidence.Val(row,"type")=="event_msg"){
+                        if(Evidence.Val(evt,"type")=="thread_settings_applied"){
+                            settings=Evidence.Val(evt,"thread_id")==h.Thread&&Evidence.Millis(row,out applied)?
+                                Evidence.Child(evt,"thread_settings"):null;
+                        }else if(Evidence.Val(evt,"type")=="task_started"){
+                            if(Evidence.Val(evt,"turn_id")==h.Turn){
+                                var attr=Evidence.Child(evt,"turn_attribution");
+                                string startedMode=Evidence.Val(evt,"collaboration_mode_kind");
+                                if(startedMode=="plan"||startedMode=="default")w.Collaboration=startedMode;
+                                w.Scheduled=Evidence.Val(attr,"turn_trigger")=="automation_heartbeat_scheduled";
+                                if(w.Scheduled&&Evidence.Val(attr,"turn_id")!=h.Turn)return null;
+                                long started;
+                                if(h.Compact&&settings!=null&&Evidence.Millis(row,out started)&&started>=applied&&started-applied<=3000&&
+                                   String.Equals(Evidence.Clean(Evidence.Val(settings,"cwd")),Evidence.Clean(w.Folder),StringComparison.OrdinalIgnoreCase)&&
+                                   Evidence.Val(Evidence.Child(settings,"active_permission_profile"),"id")==(w.Mode=="workspace-write"?":workspace":":read-only")&&
+                                   Evidence.Val(Evidence.Child(settings,"permission_profile"),"network")=="restricted"){
+                                    RecoverySafety.Inherit(w,settings);
+                                    string collab=Evidence.Val(Evidence.Child(settings,"collaboration_mode"),"mode");
+                                    if(collab!="")w.Collaboration=collab;
+                                    w.Model=Evidence.Val(settings,"model");w.Effort=Evidence.Val(settings,"reasoning_effort");
+                                    matchedContext=true;
+                                }
+                            }
+                            settings=null;
+                        }
+                    }
+                }
                 if(line.Length<1048576&&line.Contains("\"type\":\"turn_context\"")){
                     var contextRow=Evidence.Json(line);
                     if(Evidence.Val(contextRow,"type")!="turn_context")continue;
                     var ctx=Evidence.Child(contextRow,"payload");
                     if(Evidence.Val(ctx,"turn_id")==h.Turn){
-                        RecoverySafety.Inherit(w,ctx);
-                        w.Collaboration=Evidence.Val(Evidence.Child(ctx,"collaboration_mode"),"mode");
+                        matchedContext=true;RecoverySafety.Inherit(w,ctx);
+                        string collab=Evidence.Val(Evidence.Child(ctx,"collaboration_mode"),"mode");
+                        if(collab!="")w.Collaboration=collab;
                         w.Model=Evidence.Val(ctx,"model");w.Effort=Evidence.Val(ctx,"effort");
                     }
                     continue;
@@ -88,7 +123,7 @@ static class Continuation {
                 if(images.Count>0&&String.IsNullOrWhiteSpace(msg))msg="用户仅提供了图片，先核实已有任务要求，不要推断额外授权。";
                 if(String.IsNullOrWhiteSpace(msg))continue;
                 if(w.FromGuardian&&users.Count==0){
-                    if(role=="user"&&RecoverySafety.IsProbe(msg)){checking=true;continue;}
+                    if(role=="user"&&(RecoverySafety.IsProbe(msg)||ScheduleMove.IsControl(msg))){checking=true;continue;}
                     if(checking&&role=="assistant")continue;
                 }
                 if(role=="user"){
@@ -130,9 +165,14 @@ static class Continuation {
         }
         depth=recovered&&!progress?depth+1:0;
         w.AtLoopLimit=users.Count>0&&depth>2;
-        if(users.Count==0||depth>2)return null;
+        if((users.Count==0&&!w.Scheduled)||depth>2)return null;
         checkpoint.Read(w.Folder);
         w.Snapshot=checkpoint;
+        if(h.Compact&&!matchedContext)return null;
+        if(w.Scheduled){
+            w.PauseOnly=checkpoint.Stop;
+            return "定时触发，仅处理定时任务，不补跑。";
+        }
         if(checkpoint.Stop)return null;
         string intro="接续因公司代理拒绝大请求而中断的本地任务。原会话 "+h.Thread+"，失败轮次 "+h.Turn+"。\n"+checkpoint.Header()+
           "接续序号："+w.Sequence+"\n"+

@@ -232,13 +232,14 @@ sealed partial class DesktopSession {
                 App.Blocked(h.Thread,w.UnsupportedApproval?"审批设置不支持":"命令环境不可用");return;
             }
             RecoveryGoal goal;
-            using(var deadline=new Timer(delegate{try{process.Kill();}catch{}},null,110000,Timeout.Infinite)){
+            using(var deadline=new Timer(delegate{try{process.Kill();}catch{}},null,desktop&&ScheduleMove.Enabled?420000:110000,Timeout.Infinite)){
                 Connect();
                 var source=Source(h.Thread);
                 if(Evidence.Val(source,"id")!=h.Thread)throw new InvalidDataException();
                 object mode=RecoveryGoal.Mode(w,source);
                 var original=GoalOf(h.Thread);
                 goal=RecoveryGoal.Parse(original,h,w.Collaboration=="plan");
+                if(w.Scheduled){w.PauseOnly|=goal.Stop||goal.Status=="complete";goal=new RecoveryGoal();}
                 if(goal.Stop){App.Record(goal.Reason+"，不创建接续 "+h.Thread);return;}
                 project=DesktopProject.Find(h.Thread,Evidence.Val(source,"projectId"));
                 string title=DesktopProject.Title(Evidence.Val(source,"name"),w.Title,w.Sequence);
@@ -247,13 +248,23 @@ sealed partial class DesktopSession {
                 if(!desktop&&w.NeedsShell&&!CheckCli(w)){
                     App.Blocked(h.Thread,"本机命令检查未通过，未提交任务");return;
                 }
+                bool pending=false;
+                if(w.Scheduled||!desktop){
+                    try{pending=ScheduleMove.Pending(h.Thread);}
+                    catch{App.ScheduleWarning(h.Thread,"无法读取定时任务，未自动接续");return;}
+                }
+                if(w.Scheduled&&!pending){App.Record("定时触发已停止，跳过 "+h.Thread);return;}
+                if(!desktop&&pending){
+                    App.ScheduleWarning(h.Thread,"桌面端不可用，原定时任务未迁移");
+                    return;
+                }
                 var created=Create(w,project);
                 id=Evidence.Val(created,"id");
                 if(!Evidence.Uid(id)||id==h.Thread)throw new InvalidDataException();
                 if(App.Stopping||!MonitorLoop.Fresh(h,Evidence.Now())||!Continuation.Unchanged(w,Evidence.Inspect(h))||Evidence.TakenOver(h,w))return;
                 if(json.Serialize(original)!=json.Serialize(GoalOf(h.Thread))){App.Record("目标状态已变化，停止交接 "+h.Thread);return;}
                 if(desktop){
-                    if(!QueueDesktop(w,prompt,mode,goal,title,project,()=>MonitorLoop.Fresh(h,Evidence.Now())&&
+                    if(!QueueDesktop(w,prompt,mode,goal,title,project,()=>(scheduleStarted||MonitorLoop.Fresh(h,Evidence.Now()))&&
                         Continuation.Unchanged(w,Evidence.Inspect(h))&&!Evidence.TakenOver(h,w)&&
                         json.Serialize(original)==json.Serialize(GoalOf(h.Thread)),Wake))return;
                 }else Submit(w,prompt,mode,goal);
@@ -269,6 +280,7 @@ sealed partial class DesktopSession {
                     if(confirmed)App.ShowRecovered(id);
                 }
             }
+            if(w.Scheduled)return;
             DesktopTracking.Add(id,turn,goal.Restore,w.NeedsShell);
             if(desktop)return;
             AwaitTurns();

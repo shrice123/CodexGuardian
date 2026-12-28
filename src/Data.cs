@@ -44,13 +44,13 @@ sealed class Db : IDisposable {
     }
 }
 sealed class Hit {
-    public string Thread,Turn,Process; public long Id,Time,Bytes;
+    public bool Compact; public string Thread,Turn,Process; public long Id,Time,Bytes;
     public string Key {get{return Thread+"-"+Turn;}}
 }
 sealed class Work {
     public RecoveryMedia Media=new RecoveryMedia();
     public string Approval="never",Reviewer="user";
-    public bool NeedsShell,UnsupportedApproval;
+    public bool Scheduled,PauseOnly,NeedsShell,UnsupportedApproval; public string SourceId="";
     public int Sequence=1, LateCommands;
     public bool AtLoopLimit;
     public string Collaboration="",Model="",Effort="";
@@ -84,7 +84,7 @@ static class Evidence {
     static bool Proxy(string e){return e.StartsWith(err,StringComparison.Ordinal)&&e.Contains(marker)&&e.EndsWith(", url: "+endpoint,StringComparison.Ordinal);}
     public static List<string[]> Candidates(Db db,long from,long to){
         return db.Query("select id,ts,thread_id,process_uuid,feedback_log_body from logs where id>"+from+" and id<="+to+
-            " and target='codex_core::session::turn' and (feedback_log_body like '%}: Turn error: unexpected status 403 Forbidden:%' or feedback_log_body like '%}: Turn error: unexpected status %HIS Proxy Notification%') order by id");
+            " and target='codex_core::session::turn' and (feedback_log_body like '%}: Turn error: unexpected status 403 Forbidden:%' or feedback_log_body like '%}: Turn error: unexpected status %HIS Proxy Notification%' or feedback_log_body like '%}: Failed to run pre-sampling compact') order by id");
     }
     // Never correlate across turns, origins or transport attempts. Retain the nearest pair only.
     public static List<string[]> Pair(Db db,string[] row){
@@ -139,9 +139,12 @@ static class Evidence {
         long rt=long.Parse(r[1]),qt=long.Parse(q[1]),et=long.Parse(e[1]);
         if(rt<qt||et<rt||et-rt>10||et-qt>60)return null;
         Match m=Regex.Match(e[4],@"run_turn\{conversation\.id=([a-f0-9-]{36}) turn\.id=([a-f0-9-]{36})\}: Turn error: ");
-        if(!m.Success||m.Groups[1].Value!=e[2]||!Uid(m.Groups[2].Value)||!Proxy(e[4].Substring(m.Index+m.Length)))return null;
+        bool compact=!m.Success;
+        if(compact)m=Regex.Match(e[4],@"run_turn\{conversation\.id=([a-f0-9-]{36}) turn\.id=([a-f0-9-]{36})\}: Failed to run pre-sampling compact\z");
+        if(!m.Success||m.Groups[1].Value!=e[2]||!Uid(m.Groups[2].Value)||(!compact&&!Proxy(e[4].Substring(m.Index+m.Length))))return null;
         string turn=m.Groups[2].Value;
         string key="run_turn{conversation.id="+e[2]+" turn.id="+turn+"}:run_sampling_request{turn_id="+turn+" ";
+        if(compact)key="run_turn{conversation.id="+e[2]+" turn.id="+turn+"}:run_pre_sampling_compact:run_auto_compact{reason=ContextLimit phase=PreTurn}:";
         int qr=q[4].LastIndexOf("}: ",StringComparison.Ordinal), rr=r[4].LastIndexOf("}: ",StringComparison.Ordinal);
         if(qr<0||rr<0||q[4].Substring(0,qr)!=r[4].Substring(0,rr))return null;
         foreach(string[] row in pair)
@@ -154,12 +157,21 @@ static class Evidence {
         if(!response.StartsWith(head,StringComparison.Ordinal))return null;
         int end=response.LastIndexOf(" version=",StringComparison.Ordinal);
         if(end<=head.Length||Val(Json(response.Substring(head.Length,end-head.Length)),"server")!="netentsec_page_push")return null;
-        return new Hit {Id=long.Parse(e[0]),Thread=e[2],Process=e[3],Turn=turn,Time=et,Bytes=bytes};
+        // A compact error log contains no gateway page. Require that page in
+        // the terminal event for this exact turn before accepting the handoff.
+        return new Hit {Compact=compact,Id=long.Parse(e[0]),Thread=e[2],Process=e[3],Turn=turn,Time=et,Bytes=bytes};
     }
     public static bool Terminal(string line,Hit h,string delegatedFile=null){
         var o=Json(line);var p=Child(o,"payload");
         if(Val(o,"type")!="event_msg"||Val(p,"type")!="task_complete"||Val(p,"turn_id")!=h.Turn||
-            Val(p,"completed_at")!=h.Time.ToString()||!Proxy(Val(Child(p,"error"),"message")))return false;
+            Val(p,"completed_at")!=h.Time.ToString())return false;
+        string error=Val(Child(p,"error"),"message");
+        const string prefix="Error running remote compact task: ";
+        if(h.Compact){
+            if(!error.StartsWith(prefix,StringComparison.Ordinal))return false;
+            error=error.Substring(prefix.Length);
+        }
+        if(!Proxy(error))return false;
         string root=Val(p,"root_turn_id");
         if(root==h.Turn)return true;
         if(delegatedFile==null||!Uid(root))return false;
@@ -180,7 +192,7 @@ static class Evidence {
     public static FileStream Open(string file){return new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);}
     // Only walk past successful, already running exec calls of this exact turn.
     // Any other event, missing timestamp, partial write or exhausted bound vetoes recovery.
-    static bool Millis(Obj row,out long value){
+    internal static bool Millis(Obj row,out long value){
         value=0;
         DateTimeOffset stamp;
         string raw=Val(row,"timestamp");
@@ -278,7 +290,7 @@ static class Evidence {
             long size;int count;
             bool delegated=row[4]=="agent_created_thread";
             if(!FailureTail(file,h,delegated,out size,out count,out reason))return null;
-            return new Work{PathName=file,Folder=cwd,Size=size,LateCommands=count,Mode=Mode(row[2],cwd),Title=row[3],Delegated=delegated,FromGuardian=row[5]=="codex_guardian"};
+            return new Work{SourceId=h.Thread,PathName=file,Folder=cwd,Size=size,LateCommands=count,Mode=Mode(row[2],cwd),Title=row[3],Delegated=delegated,FromGuardian=row[5]=="codex_guardian"};
         }
     }
 }
