@@ -85,6 +85,16 @@ static class RecoveryTests {
             return Continuation.Prompt(w,hit);
         };
         string first=Event("active","stage_A"),last=Event("active","stage_B");
+        w.Parent=Id();
+        string start="{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\""+hit.Turn+"\",\"turn_attribution\":{\"turn_trigger\":\"composer\"}}}\n";
+        string receipt="{\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\""+root+"\",\"turn_id\":\""+hit.Turn+"\",\"item\":{\"type\":\"UserMessage\"}}}\n";
+        string next=start+Msg("user","new request")+receipt;
+        string finished=Event("done","old task");
+        ok(run(finished+next).Contains("new request"),"new side composer supersedes prior done");
+        ok(run(finished+next.Replace(root,Id()))==null&&run(finished+next.Replace("composer","other"))==null,"require exact side receipt and trigger");
+        ok(run(finished+next+finished)==null&&run(Event("waiting","hold")+next)==null&&run(Event("paused","hold")+next)==null,"current completion and explicit stops still win");
+        w.Parent="";
+        ok(run(finished+next)==null,"regular stop unchanged");
         string prompt=run(first+last);
         ok(prompt.Contains("stage_B")&&!prompt.Contains("stage_A")&&prompt.Contains("job 305")&&!prompt.Contains("【任务检查点】"),"silent latest update with no sandbox or public message");
         ok(w.Snapshot.Stable(test),"journal and unchanged workspace pass second check");

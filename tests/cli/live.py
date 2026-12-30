@@ -37,9 +37,28 @@ def call(m,**args):
  r=q.get(timeout=12)
  if 'error' in r:print(m,'error',str(r['error'])[:180])
  return r.get('result',{})
-call('initialize',clientInfo=dict(name='codex_guardian',title='Codex Guardian',version='0.5.5'),capabilities=dict(experimentalApi=True))
+call('initialize',clientInfo=dict(name='codex_guardian',title='Codex Guardian',version='0.5.6'),capabilities=dict(experimentalApi=True))
 print('{"method":"initialized","params":{}}',file=p.stdin,flush=True)
-t=call('thread/start',ephemeral=False,threadSource='user',approvalPolicy='never',sandbox='read-only',cwd=str(root))['thread']['id']
+side=os.getenv('GUARDIAN_FIXTURE_SIDE')=='1'
+t=call('thread/start',historyMode='paginated',ephemeral=False,threadSource='user',approvalPolicy='never',sandbox='read-only',cwd=str(root))['thread']['id']
+if side:
+ parent=env['GUARDIAN_PARENT']=t
+ first=call('turn/start',threadId=t,input=[dict(type='text',text='PARENT-MARKER')])['turn']['id']
+ for _ in range(40):
+  time.sleep(.2)
+  if call('thread/turns/list',threadId=t,limit=1,itemsView='notLoaded')['data'][0]['status']=='completed':break
+ else:raise AssertionError('parent not ready')
+ bodies.clear()
+ def attach():
+  return call('thread/fork',threadId=parent,attachToSource=True,beforeTurnId=first,excludeTurns=True,threadSource='user',approvalPolicy='never',sandbox='read-only',cwd=str(root))['thread']['id']
+ sibling=attach()
+ call('thread/name/set',threadId=sibling,name='Unrelated fixture')
+ def snapshot(tid):
+  info=call('thread/read',threadId=tid,includeTurns=False)['thread']
+  return info['name'],pathlib.Path(info['path']).read_bytes()
+ before=[snapshot(x) for x in [parent,sibling]]
+ assert before[1][0]=='Unrelated fixture'
+ t=attach()
 print("seed",call('thread/goal/set',threadId=t,origin='automatic',objective='Local fixture only: compare both images. Reach the intended state.',status='active',tokenBudget=4096)['goal']['status'])
 for i in range(32):
  time.sleep(.4)
@@ -74,7 +93,7 @@ r=subprocess.run([str(pathlib.Path(__file__).parent/'Live.exe'),shutil.which("co
 print("exit",r.returncode,"requests",len(bodies))
 assert r.returncode==0 and len(bodies)==2
 for b in bodies:
- assert len(b)<700000
+ assert len(b)<700000 and b'PARENT-MARKER' not in b
  d=json.loads(b); verify_note(d)
  imgs=[x["image_url"] for m in d["input"] for x in m.get("content",[]) if isinstance(x,dict) and x.get('type')=='input_image']
  print('images',len(imgs),[len(x) for x in imgs])
@@ -88,11 +107,21 @@ for generation in [2,3]:
  r=subprocess.run([str(pathlib.Path(__file__).parent/'Live.exe'),shutil.which("codex.exe"),t,u]+['next']*(generation-1),env=env,timeout=65)
  assert r.returncode==0 and len(bodies)==2
  for b in bodies:
-  assert len(b)<700000
+  assert len(b)<700000 and b'PARENT-MARKER' not in b
   d=json.loads(b); verify_note(d)
   imgs=[x['image_url'] for m in d['input'] for x in m.get('content',[]) if isinstance(x,dict) and x.get('type')=='input_image']
   assert imgs==first_images
  print('PASS generation and silent checkpoint',generation)
 
+if side:
+ import sqlite3
+ db=sqlite3.connect(root/'state_5.sqlite')
+ children=db.execute('select id from threads where attached_thread_parent_id=? and archived=0',(parent,)).fetchall()
+ assert len(children)==5 and (sibling,) in children
+ assert db.execute("select count(*) from threads").fetchone()[0]==6
+ paths=[db.execute('select rollout_path from threads where id=?',(x,)).fetchone()[0] for x in (parent,sibling)]
+ db.close()
+ assert all(pathlib.Path(path).read_bytes()==saved[1] for path,saved in zip(paths,before)), 'parent or sibling changed'
+ print('PASS sibling unchanged, three attached generations, no standalone copies')
 srv.shutdown()
 scratch.cleanup()

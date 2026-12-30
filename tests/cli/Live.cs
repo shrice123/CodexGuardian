@@ -39,9 +39,14 @@ class Live{
   object desktop=null;
 
   try{
-   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.5"},capabilities=new {experimentalApi=true}});
+   Rpc("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.6"},capabilities=new {experimentalApi=true}});
    input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
    var source=(Obj)Call("Source",prior);
+   string parent=Environment.GetEnvironmentVariable("GUARDIAN_PARENT");
+   if(!String.IsNullOrEmpty(parent)){
+    if((string)source["attachedToThreadId"]!=parent)throw new Exception("wrong source");
+    Set(w,"Parent",parent);Set(w,"SourceId",prior);
+   }
    var state=(Obj)Call("GoalOf",prior);
    Console.WriteLine("previous "+state["status"]+" used "+state["tokensUsed"]);
    Set(h,"Time",Convert.ToInt64(state["updatedAt"]));
@@ -49,6 +54,7 @@ class Live{
    var mode=Static("RecoveryGoal","Mode",w,source);
    var thread=(Obj)Call("Create",w,"");
    string id=(string)thread["id"];Set(session,"id",id);
+   if(!String.IsNullOrEmpty(parent)&&!(bool)Call("Confirm",""))throw new Exception("not listed under parent");
    if(!queued)Call("Submit",w,text,mode,goal);
    else{
     var owner=session;

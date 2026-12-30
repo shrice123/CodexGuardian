@@ -11,8 +11,8 @@ using System.Linq;
 using Microsoft.Win32;
 using Obj=System.Collections.Generic.Dictionary<string,object>;
 
-[assembly: System.Reflection.AssemblyVersion("0.5.5.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.5.5.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.6.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.5.6.0")]
 [assembly: System.Reflection.AssemblyProduct("Codex Guardian")]
 
 static class Continuation {
@@ -34,6 +34,7 @@ static class Continuation {
         w.Scheduled=w.PauseOnly=false;bool matchedContext=false;
         w.NeedsShell=false;w.Approval="never";w.Reviewer="user";w.UnsupportedApproval=false;
         int depth=0;
+        bool sideComposer=false,sideText=false;
         const string userHeader="【原用户消息，按时间排列】";
         const string progressHeader="【最近公开进展】";
         using(var fs=Evidence.Open(w.PathName))
@@ -53,6 +54,7 @@ static class Continuation {
                         }else if(Evidence.Val(evt,"type")=="task_started"){
                             if(Evidence.Val(evt,"turn_id")==h.Turn){
                                 var attr=Evidence.Child(evt,"turn_attribution");
+                                sideComposer=w.Side&&Evidence.Val(attr,"turn_trigger")=="composer"&&checkpoint.Journal.Status=="done";
                                 string startedMode=Evidence.Val(evt,"collaboration_mode_kind");
                                 if(startedMode=="plan"||startedMode=="default")w.Collaboration=startedMode;
                                 w.Scheduled=Evidence.Val(attr,"turn_trigger")=="automation_heartbeat_scheduled";
@@ -84,6 +86,17 @@ static class Continuation {
                         w.Model=Evidence.Val(ctx,"model");w.Effort=Evidence.Val(ctx,"effort");
                     }
                     continue;
+                }
+                // Only a verified new user turn can supersede an older completed side task.
+                // Waiting, paused, file-based stops and subsequent checkpoints still win.
+                if(sideComposer&&sideText&&line.Length<1048576&&line.Contains("\"type\":\"item_completed\"")){
+                    var row=Evidence.Json(line);var evt=Evidence.Child(row,"payload");
+                    if(Evidence.Val(row,"type")=="event_msg"&&Evidence.Val(evt,"type")=="item_completed"&&
+                       Evidence.Val(evt,"thread_id")==h.Thread&&Evidence.Val(evt,"turn_id")==h.Turn&&
+                       Evidence.Val(Evidence.Child(evt,"item"),"type")=="UserMessage"){
+                        checkpoint.Journal.ClearCompleted();
+                        sideComposer=false;
+                    }
                 }
                 if(line.Contains("\"type\":\"CommandExecution\"")&&line.Length<1048576){
                     var commandRow=Evidence.Json(line);
@@ -151,6 +164,7 @@ static class Continuation {
                         users.Previous(msg);continue;
                     }
                     else if(recovered)progress=true;
+                    if(sideComposer&&parts.Any(t=>!String.IsNullOrWhiteSpace(t)))sideText=true;
                     w.Media.Observe(msg,images,false);
                     users.Add(msg);
                 }else if(role=="assistant"){
@@ -188,7 +202,7 @@ static class Continuation {
         return bytes<=96000?body:null;
     }
     public static bool Unchanged(Work before,Work now){
-        return before!=null&&now!=null&&before.Folder==now.Folder&&before.PathName==now.PathName&&before.Size==now.Size&&before.Mode==now.Mode&&before.Delegated==now.Delegated&&before.FromGuardian==now.FromGuardian&&
+        return before!=null&&now!=null&&before.Parent==now.Parent&&before.Folder==now.Folder&&before.PathName==now.PathName&&before.Size==now.Size&&before.Mode==now.Mode&&before.Delegated==now.Delegated&&before.FromGuardian==now.FromGuardian&&
             (before.Snapshot==null||before.Snapshot.Stable(before.Folder));
     }
     public static void Start(Hit h,Work w,string prompt,string cli){
@@ -248,7 +262,7 @@ sealed class MonitorLoop {
             try{
                 string reason;
                 Work w=Evidence.InspectWithReason(h,out reason);
-                if(w==null){App.Record(reason+"，跳过 "+h.Key);continue;}
+                if(w==null){if(!observeOnly&&reason=="侧聊的主会话不可用")App.Blocked(h.Thread,reason);App.Record(reason+"，跳过 "+h.Key);continue;}
                 if(w.LateCommands>0)App.Record("核实同轮延迟命令回执 "+w.LateCommands+" 条 "+h.Key);
                 if(observeOnly){App.Record("仅检查 "+h.Key);continue;}
                 string cli=ActiveCli();

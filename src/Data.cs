@@ -50,7 +50,8 @@ sealed class Hit {
 sealed class Work {
     public RecoveryMedia Media=new RecoveryMedia();
     public string Approval="never",Reviewer="user";
-    public bool Scheduled,PauseOnly,NeedsShell,UnsupportedApproval; public string SourceId="";
+    public bool Scheduled,PauseOnly,NeedsShell,UnsupportedApproval; public string SourceId="",Parent="";
+    public bool Side {get{return Parent!="";}}
     public int Sequence=1, LateCommands;
     public bool AtLoopLimit;
     public string Collaboration="",Model="",Effort="";
@@ -264,6 +265,9 @@ static class Evidence {
     }
     public static bool TakenOver(Hit h,Work w){
         if(!Uid(h.Thread))return true;
+        // A new sibling or ordinary chat is not evidence of takeover of this side chat.
+        // The failed rollout itself is rechecked immediately before delivery.
+        if(w.Side)return false;
         using(var d=new Db(State)){
             // A manual chat opened during the grace period may already be handling the same task.
             var rows=d.Query("select cwd from threads where created_at_ms>="+(h.Time*1000L)+
@@ -281,16 +285,27 @@ static class Evidence {
         reason="会话不可用或来源不符";
         if(h==null||!Uid(h.Thread))return null;
         using(var db=new Db(State)){
-            var rows=db.Query("select rollout_path,cwd,sandbox_policy,title,thread_source,originator from threads where id='"+h.Thread+"' and archived=0 and (thread_source='user' or (thread_source='agent_created_thread' and source='vscode')) and source in ('vscode','exec','cli','appServer','app_server') and agent_role is null and agent_path is null and attached_thread_parent_id is null and model_provider='openai'");
+            var rows=db.Query("select rollout_path,cwd,sandbox_policy,title,thread_source,originator,attached_thread_parent_id,source from threads where id='"+h.Thread+"' and archived=0 and (thread_source='user' or (thread_source='agent_created_thread' and source='vscode')) and source in ('vscode','exec','cli','appServer','app_server') and agent_role is null and agent_path is null and model_provider='openai'");
             if(rows.Count!=1)return null;
             var row=rows[0];string file=Path.GetFullPath(Clean(row[0])),cwd=Clean(row[1]);
             if(!file.StartsWith(Path.GetFullPath(Sessions)+@"\",StringComparison.OrdinalIgnoreCase)||
                 !file.EndsWith("-"+h.Thread+".jsonl",StringComparison.OrdinalIgnoreCase)||
                 !Regex.IsMatch(cwd,@"^[A-Za-z]:\\")||!Directory.Exists(cwd)||!File.Exists(file))return null;
+            string parent=row[6];
+            if(parent!=""){
+                if(!Uid(parent)||parent==h.Thread||row[4]!="user"||row[7]!="vscode"||
+                   (row[5]!="Codex Desktop"&&row[5]!="codex_guardian"))return null;
+                var roots=db.Query("select cwd from threads where id='"+parent+"' and archived=0 and attached_thread_parent_id is null"+
+                    " and thread_source='user' and source in ('vscode','exec','cli','appServer','app_server')"+
+                    " and agent_role is null and agent_path is null and model_provider='openai'");
+                if(roots.Count!=1||!String.Equals(Clean(roots[0][0]),cwd,StringComparison.OrdinalIgnoreCase)){
+                    reason="侧聊的主会话不可用";return null;
+                }
+            }
             long size;int count;
             bool delegated=row[4]=="agent_created_thread";
             if(!FailureTail(file,h,delegated,out size,out count,out reason))return null;
-            return new Work{SourceId=h.Thread,PathName=file,Folder=cwd,Size=size,LateCommands=count,Mode=Mode(row[2],cwd),Title=row[3],Delegated=delegated,FromGuardian=row[5]=="codex_guardian"};
+            return new Work{Parent=parent,SourceId=h.Thread,PathName=file,Folder=cwd,Size=size,LateCommands=count,Mode=Mode(row[2],cwd),Title=row[3],Delegated=delegated,FromGuardian=row[5]=="codex_guardian"};
         }
     }
 }

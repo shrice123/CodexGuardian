@@ -19,6 +19,9 @@ sealed class SilentProgress {
     public string Data="",Stamp="",Status="";
     public bool Stop {get{return Status!=""&&Status!="active";}}
     public string Text {get{return Marker+Stamp+"\n"+Data+"\n";}}
+    public void ClearCompleted(){
+        if(Status=="done")Data=Stamp=Status="";
+    }
     public void Observe(string line,string root){
         if(line.Length>65536||(!line.Contains(Key)&&pending==null))return;
         try{

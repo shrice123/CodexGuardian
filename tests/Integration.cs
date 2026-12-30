@@ -193,6 +193,29 @@ static class Integration {
         Insert(sched,"update automations set updated_at=131 where target_thread_id='"+owner+"'");
         Verify(!moving.Unchanged(),"scheduler edit after pause blocks activation");
         RecoveryTests.Chain(dir,Verify,(mode,tid,history)=>Add(mode,tid,history));
+        // Manual activity in this workspace must not cancel independent side chats.
+        string root=id(),side=id(),sibling=id();
+        Insert(Evidence.State,"insert into threads values("+Q(root)+",null,"+Q(dir)+",null,'root',0,'user','vscode',null,null,null,'openai',"+Evidence.Now()*1000L+",'Codex Desktop')");
+        Action<string,string> attach=(child,parent)=>{
+            Add("valid",child);
+            Insert(Evidence.State,"update threads set attached_thread_parent_id="+Q(parent)+",originator='Codex Desktop' where id="+Q(child));
+        };
+        var sent=new List<string>();
+        loop.Launch=(hit,work,prompt,cli)=>{
+            Verify(work.Parent==root&&prompt.Contains("fixture"),"side root and isolated prompt");
+            sent.Add(hit.Thread);
+        };
+        attach(side,root);attach(sibling,root);
+        string internalId=id(),nested=id(),unknown=id();
+        attach(internalId,root);attach(nested,side);attach(unknown,root);
+        Insert(Evidence.State,"update threads set thread_source='agent_created_thread' where id="+Q(internalId));
+        Insert(Evidence.State,"update threads set originator='unknown' where id="+Q(unknown));
+        loop.Poll(false);loop.Poll(false);
+        Verify(sent.Count==2&&sent.Contains(side)&&sent.Contains(sibling),"two siblings exactly once, exclude nested and internal chats");
+        Insert(Evidence.State,"update threads set archived=1 where id="+Q(root));
+        attach(id(),root);loop.Poll(false);
+        Verify(sent.Count==2,"archived parent blocks side recovery");
+        Verify(!Continuation.Unchanged(new Work{Parent=root},new Work{Parent=side}),"parent change cancels recovery");
         Add("valid");App.Stopping=true;loop.Poll(false);Verify(launches==3,"manual shutdown suppresses launch");
         Thread.Sleep(200);
         return 0;

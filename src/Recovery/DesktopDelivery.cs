@@ -47,7 +47,7 @@ sealed partial class DesktopSession {
         if(!process.Start())throw new IOException();
         process.BeginErrorReadLine();
         input=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false)){AutoFlush=true};
-        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.5"},capabilities=new {experimentalApi=true}});
+        Call("initialize",new {clientInfo=new {name="codex_guardian",title="Codex Guardian",version="0.5.6"},capabilities=new {experimentalApi=true}});
         input.WriteLine("{\"method\":\"initialized\",\"params\":{}}");
     }
     void ReleaseOwner(){
@@ -195,7 +195,7 @@ sealed partial class DesktopSession {
         Stage(goal);
         ReleaseOwner();
         var durable=Source(id);
-        if(Evidence.Val(durable,"id")!=id||Evidence.Val(durable,"name")!=title||
+        if(!Attached(durable,w.Parent)||Evidence.Val(durable,"id")!=id||Evidence.Val(durable,"name")!=title||
            (project!=null&&Evidence.Val(durable,"projectId")!=project)||
            Queue().Count!=0||LatestTurn()!=null)
             throw new InvalidDataException("unexpected thread state");
@@ -211,7 +211,7 @@ sealed partial class DesktopSession {
             if(App.Stopping||!stillValid())return false;
             var reloaded=Source(id);
             var latest=LatestTurn();
-            return Evidence.Val(reloaded,"name")==title&&
+            return Attached(reloaded,w.Parent)&&Evidence.Val(reloaded,"name")==title&&
                (project==null||Evidence.Val(reloaded,"projectId")==project)&&
                DurablePolicy(reloaded,w)&&Queue().Count==0&&
                (String.IsNullOrEmpty(turn)?latest==null:Evidence.Val(latest,"id")==turn)&&

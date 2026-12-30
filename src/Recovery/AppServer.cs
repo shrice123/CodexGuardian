@@ -135,10 +135,36 @@ sealed partial class DesktopSession {
     Obj Source(string source){
         return Evidence.Child(Call("thread/read",new {threadId=source,includeTurns=false}),"thread");
     }
+    static bool Attached(Obj thread,string parent){
+        return Evidence.Val(thread,"attachedToThreadId")==parent&&(parent==""||
+            (Evidence.Val(thread,"forkedFromId")==parent&&Evidence.Val(thread,"threadSource")=="user"&&
+             Evidence.Val(thread,"parentThreadId")==""));
+    }
+    string sideParent="";
     Obj Create(Work w,string project){
         var args=new Obj{{"cwd",w.Folder},{"approvalPolicy",w.Approval},{"approvalsReviewer",w.Reviewer},{"sandbox",w.Mode},{"ephemeral",false},{"threadSource","user"}};
         if(!String.IsNullOrEmpty(project))args.Add("projectId",project);
-        var response=Call("thread/start",args);
+        sideParent=w.Parent;
+        if(w.Side){
+            var root=Source(w.Parent);
+            if(!Evidence.Uid(w.Parent)||Evidence.Val(root,"id")!=w.Parent||!Attached(root,"")||
+               Evidence.Val(root,"historyMode")!="paginated")throw new InvalidDataException("side parent");
+            // Fork an empty view. Never fall back to copying the main conversation.
+            var first=Items(Call("thread/turns/list",new {threadId=w.Parent,sortDirection="asc",limit=1,itemsView="notLoaded"}));
+            string cut=first.Count==1?Evidence.Val(first[0] as Obj,"id"):"";
+            if(!Evidence.Uid(cut))throw new InvalidDataException("side boundary");
+            args.Add("threadId",w.Parent);args.Add("attachToSource",true);
+            args.Add("excludeTurns",true);args.Add("beforeTurnId",cut);
+        }
+        var response=Call(w.Side?"thread/fork":"thread/start",args);
+        var child=Evidence.Child(response,"thread");
+        if(w.Side){
+            string target=Evidence.Val(child,"id");
+            if(!Attached(child,w.Parent)||!Evidence.Uid(target)||target==w.Parent||target==w.SourceId||
+               Evidence.Val(child,"originator")!="codex_guardian"||
+               Items(Call("thread/turns/list",new {threadId=target,limit=1,itemsView="notLoaded"})).Count!=0||
+               GoalOf(target)!=null)throw new InvalidDataException("unexpected side history");
+        }
         initialSandbox=Evidence.Child(response,"sandbox");
         if(Evidence.Val(response,"approvalPolicy")!=w.Approval||
            Evidence.Val(response,"approvalsReviewer")!=w.Reviewer||
@@ -147,6 +173,12 @@ sealed partial class DesktopSession {
         return Evidence.Child(response,"thread");
     }
     bool Confirm(string project){
+        if(sideParent!=""){
+            if(!Attached(Source(id),sideParent))return false;
+            var page=Call("thread/list",new {archived=false,attachedToThreadId=sideParent,limit=100,useStateDbOnly=true});
+            foreach(Obj item in Items(page))if(Evidence.Val(item,"id")==id&&Evidence.Val(item,"attachedToThreadId")==sideParent)return true;
+            return false;
+        }
         if(project==null)return false;
         for(int i=0;i<4;i++){
             if(i>0)Thread.Sleep(350*i);
@@ -235,15 +267,15 @@ sealed partial class DesktopSession {
             using(var deadline=new Timer(delegate{try{process.Kill();}catch{}},null,desktop&&ScheduleMove.Enabled?420000:110000,Timeout.Infinite)){
                 Connect();
                 var source=Source(h.Thread);
-                if(Evidence.Val(source,"id")!=h.Thread)throw new InvalidDataException();
+                if(!Attached(source,w.Parent)||Evidence.Val(source,"id")!=h.Thread)throw new InvalidDataException();
                 object mode=RecoveryGoal.Mode(w,source);
                 var original=GoalOf(h.Thread);
                 goal=RecoveryGoal.Parse(original,h,w.Collaboration=="plan");
                 if(w.Scheduled){w.PauseOnly|=goal.Stop||goal.Status=="complete";goal=new RecoveryGoal();}
                 if(goal.Stop){App.Record(goal.Reason+"，不创建接续 "+h.Thread);return;}
-                project=DesktopProject.Find(h.Thread,Evidence.Val(source,"projectId"));
+                project=w.Side?null:DesktopProject.Find(h.Thread,Evidence.Val(source,"projectId"));
                 string title=DesktopProject.Title(Evidence.Val(source,"name"),w.Title,w.Sequence);
-                if(project==null)App.Record("无法核实原项目，接续后请从托盘打开 "+h.Thread);
+                if(!w.Side&&project==null)App.Record("无法核实原项目，接续后请从托盘打开 "+h.Thread);
                 if(App.Stopping||!MonitorLoop.Fresh(h,Evidence.Now())||!Continuation.Unchanged(w,Evidence.Inspect(h))||Evidence.TakenOver(h,w))return;
                 if(!desktop&&w.NeedsShell&&!CheckCli(w)){
                     App.Blocked(h.Thread,"本机命令检查未通过，未提交任务");return;
@@ -261,6 +293,7 @@ sealed partial class DesktopSession {
                 var created=Create(w,project);
                 id=Evidence.Val(created,"id");
                 if(!Evidence.Uid(id)||id==h.Thread)throw new InvalidDataException();
+                if(w.Side&&!Confirm(project))throw new InvalidDataException("side list");
                 if(App.Stopping||!MonitorLoop.Fresh(h,Evidence.Now())||!Continuation.Unchanged(w,Evidence.Inspect(h))||Evidence.TakenOver(h,w))return;
                 if(json.Serialize(original)!=json.Serialize(GoalOf(h.Thread))){App.Record("目标状态已变化，停止交接 "+h.Thread);return;}
                 if(desktop){
@@ -274,10 +307,10 @@ sealed partial class DesktopSession {
                 }catch(InvalidOperationException){App.Record("未能设置接续标题 "+id);}
                 try{confirmed=Confirm(project);}catch(InvalidOperationException){}
                 finally{
-                    string status=!confirmed?"后台项目列表待核实":project==""?"后台未分组列表已核实":"后台原项目列表已核实";
+                    string status=w.Side?(confirmed?"原主会话侧聊已核实":"侧聊列表待核实"):!confirmed?"后台项目列表待核实":project==""?"后台未分组列表已核实":"后台原项目列表已核实";
                     App.Record(status+" "+App.Link(id));
                     App.Notify(id,title,confirmed);
-                    if(confirmed)App.ShowRecovered(id);
+                    if(confirmed&&!w.Side)App.ShowRecovered(id);
                 }
             }
             if(w.Scheduled)return;
